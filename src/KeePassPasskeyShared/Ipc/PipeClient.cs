@@ -3,7 +3,9 @@
 using System;
 using System.IO;
 using System.IO.Pipes;
+using System.Security.Principal;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 using Newtonsoft.Json;
 
 namespace KeePassPasskeyShared.Ipc;
@@ -20,11 +22,18 @@ public sealed class PipeClient
 
 	private readonly Action<string> _logger;
 	private readonly string _pipeName;
+	private readonly Func<SafePipeHandle, SecurityIdentifier> _getPipeOwner;
 
 	public PipeClient(Action<string> logger = null, string pipeName = null)
+		: this(logger, pipeName, PipeOwner.Get)
+	{
+	}
+
+	internal PipeClient(Action<string> logger, string pipeName, Func<SafePipeHandle, SecurityIdentifier> getPipeOwner)
 	{
 		_logger = logger;
 		_pipeName = pipeName ?? PipeConstants.PipeName;
+		_getPipeOwner = getPipeOwner;
 	}
 
 	public PingResponse Ping()
@@ -62,6 +71,16 @@ public sealed class PipeClient
 			using (var pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut))
 			{
 				pipe.Connect(ConnectTimeoutMs);
+
+				using (var identity = WindowsIdentity.GetCurrent())
+				{
+					var owner = _getPipeOwner(pipe.SafePipeHandle);
+					if (owner == null || owner != identity.User)
+					{
+						_logger?.Invoke("Refusing the passkey pipe because it is not owned by the current Windows user.");
+						return null;
+					}
+				}
 
 				string requestJson = JsonConvert.SerializeObject(request);
 				byte[] requestBytes = Encoding.UTF8.GetBytes(requestJson);

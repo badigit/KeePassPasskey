@@ -2,11 +2,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.IO;
 using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using KeePassPasskey.Ipc;
 using KeePassPasskeyShared.Ipc;
 using Xunit;
 
@@ -16,6 +20,17 @@ public class PipeClientMalformedResponseTests
 {
 	// Unique per test: the real pipe name would collide with a dev KeePass instance.
 	private static string NewPipeName() => "keepass-passkey-test-" + Guid.NewGuid().ToString("N");
+
+	private static NamedPipeServerStream CreateUserOwnedPipe(string pipeName)
+	{
+		using var identity = WindowsIdentity.GetCurrent();
+		var owner = identity.User!;
+		var security = new PipeSecurity();
+		security.SetOwner(owner);
+		security.AddAccessRule(new PipeAccessRule(owner, PipeAccessRights.FullControl, AccessControlType.Allow));
+		return new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1,
+			PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 0, 0, security);
+	}
 
 	// A pipe read can return short; loop until the caller's count is satisfied.
 	private static async Task ReadExactly(Stream stream, byte[] buffer, int count, CancellationToken ct)
@@ -34,8 +49,7 @@ public class PipeClientMalformedResponseTests
 	{
 		return Task.Run(async () =>
 		{
-			using (var server = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1,
-									PipeTransmissionMode.Byte, PipeOptions.Asynchronous))
+			using (var server = CreateUserOwnedPipe(pipeName))
 			{
 				await server.WaitForConnectionAsync(ct);
 
@@ -52,6 +66,51 @@ public class PipeClientMalformedResponseTests
 				server.WaitForPipeDrain();
 			}
 		}, ct);
+	}
+
+	[Fact]
+	public async Task PluginPipeIsOwnedByCurrentUser()
+	{
+		using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+		var pipeName = NewPipeName();
+		using var server = PipeServer.CreatePipe(pipeName, firstInstance: true);
+		using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut);
+		var connection = server.WaitForConnectionAsync(cts.Token);
+		client.Connect(2000);
+		await connection;
+
+		using var identity = WindowsIdentity.GetCurrent();
+		Assert.Equal(identity.User, PipeOwner.Get(client.SafePipeHandle));
+	}
+
+	[Theory]
+	[InlineData("S-1-5-18", false)] // SYSTEM
+	[InlineData("S-1-5-32-544", false)] // Administrators
+	[InlineData(null, false)]
+	[InlineData(null, true)]
+	public async Task UnverifiedPipeReceivesNoRequest(string? ownerSid, bool readFails)
+	{
+		using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+		var pipeName = NewPipeName();
+		var log = new List<string>();
+		using var server = CreateUserOwnedPipe(pipeName);
+		var client = new PipeClient(log.Add, pipeName, _ =>
+		{
+			if (readFails)
+				throw new Win32Exception(5);
+
+			return ownerSid == null ? null : new SecurityIdentifier(ownerSid);
+		});
+		var response = Task.Run(() => client.Ping());
+		await server.WaitForConnectionAsync(cts.Token);
+		int bytesRead = await server.ReadAsync(new byte[1], 0, 1, cts.Token);
+		server.Dispose();
+
+		Assert.Null(await response);
+		Assert.Equal(0, bytesRead);
+		Assert.Contains(log, message => readFails
+			? message.StartsWith("Win32Exception:", StringComparison.Ordinal)
+			: message.StartsWith("Refusing the passkey pipe", StringComparison.Ordinal));
 	}
 
 	[Fact]

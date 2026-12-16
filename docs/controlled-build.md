@@ -39,6 +39,9 @@ Changes from the baseline:
   only the explicit `{RP_NAME}` token in a new-entry template is substituted.
 - Failure to create the pipe security descriptor stops the server instead of falling back
   to the default ACL. OS package installation and the local account remain trust boundaries.
+- The plugin sets the pipe owner to the KeePass Windows user, including when KeePass runs
+  elevated. Before sending any request, the provider checks that the connected pipe is
+  owned by its own Windows user. This check comes from upstream commit `224a82eea8fa`.
 - Windows Hello is mandatory. Previously users could disable every verifier while UP/UV
   flags were still asserted in the authenticator response.
 - PRF/hmac-secret are not advertised: the baseline does not implement their outputs.
@@ -107,3 +110,5 @@ in Windows passkey settings; approve Windows Hello yourself. Register a disposab
 a WebAuthn test site, save, authenticate, test cancellation and a locked database. Transfer
 only the test KDBX to Strongbox and test both directions. A registration or signature test
 does not establish database durability: save and reopen the KDBX before declaring success.
+For the pipe owner check, run the sign-in again with the isolated KeePass elevated under
+the same Windows account. Use the provider and plugin from the same controlled build.

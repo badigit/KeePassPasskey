@@ -47,7 +47,7 @@ internal sealed class PipeServer : IDisposable
 		// First instance uses FILE_FLAG_FIRST_PIPE_INSTANCE, so an existing squatter is detected here.
 		try
 		{
-			_firstPipe = CreatePipe(firstInstance: true);
+			_firstPipe = CreatePipe(PipeConstants.PipeName, firstInstance: true);
 		}
 		catch (Win32Exception ex) when (ex.NativeErrorCode == ERROR_ACCESS_DENIED)
 		{
@@ -90,7 +90,7 @@ internal sealed class PipeServer : IDisposable
 			try
 			{
 				// Reuse the instance claimed in Start() for the first iteration, then create more.
-				pipe = Interlocked.Exchange(ref _firstPipe, null) ?? CreatePipe(firstInstance: false);
+				pipe = Interlocked.Exchange(ref _firstPipe, null) ?? CreatePipe(PipeConstants.PipeName, firstInstance: false);
 
 				pipe.WaitForConnection();
 
@@ -192,7 +192,7 @@ internal sealed class PipeServer : IDisposable
 	}
 
 	// The managed PipeOptions enum lacks FILE_FLAG_FIRST_PIPE_INSTANCE on .NET Framework.
-	private static NamedPipeServerStream CreatePipe(bool firstInstance)
+	internal static NamedPipeServerStream CreatePipe(string pipeName, bool firstInstance)
 	{
 		uint openMode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
 		if (firstInstance)
@@ -218,7 +218,7 @@ internal sealed class PipeServer : IDisposable
 			}
 
 			SafePipeHandle handle = CreateNamedPipe(
-				@"\\.\pipe\" + PipeConstants.PipeName,
+				@"\\.\pipe\" + pipeName,
 				openMode,
 				PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
 				(uint)MaxInstances,
@@ -247,8 +247,9 @@ internal sealed class PipeServer : IDisposable
 		try
 		{
 			string userSid = WindowsIdentity.GetCurrent().User.Value;
+			// Set the owner explicitly so an elevated KeePass also creates a user-owned pipe.
 			// D: full control to the user and SYSTEM. S: medium label, deny read/write-up from below.
-			string sddl = $"D:(A;;GA;;;{userSid})(A;;GA;;;SY)S:(ML;;NRNW;;;ME)";
+			string sddl = $"O:{userSid}D:(A;;GA;;;{userSid})(A;;GA;;;SY)S:(ML;;NRNW;;;ME)";
 			var rsd = new RawSecurityDescriptor(sddl);
 			var bytes = new byte[rsd.BinaryLength];
 			rsd.GetBinaryForm(bytes, 0);

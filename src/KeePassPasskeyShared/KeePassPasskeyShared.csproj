@@ -12,6 +12,7 @@
 	</PropertyGroup>
 
 	<ItemGroup>
+		<InternalsVisibleTo Include="KeePassPasskeyPlugin.Tests" />
 		<PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
 		<PackageReference Include="PeterO.Cbor" Version="4.5.5" />
 	</ItemGroup>
